@@ -55,7 +55,7 @@ bool Watcher::start(ShaderCache &cache, eastl::string &error)
 	stop();
 	if (cache.mode() != ShaderCache::Mode::Develop)
 	{
-		error = "the watcher needs a source tree (ShaderCache::Mode::Develop)";
+		error = "the watcher needs a source tree (a cache opened in Develop mode)";
 		return false;
 	}
 	m_cache = &cache;

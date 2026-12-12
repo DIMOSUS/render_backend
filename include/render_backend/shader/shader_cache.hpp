@@ -181,8 +181,15 @@ class ShaderCache
 	~ShaderCache();
 
 	// Prebuilt requires <root>/effects/C_DEPLOYED_EFFECTS. Develop loads DXC (dxcPath as in Compiler::load).
+	// compiledSet (Develop only): a deployed folder (Prebuilt rules) that serves every effect of its list whose source
+	// the tree does not have, so a tree with the sources of some effects runs over a complete set. A folder that does
+	// not open as a deployed set serves nothing (compiledSetError says why); the tree still opens.
 	bool				 open(const char *rootDir, Mode mode, eastl::string &error, const char *dxcPath = nullptr,
-							  const ShaderPolicy &policy = {});
+							  const ShaderPolicy &policy = {}, const char *compiledSet = nullptr);
+	const eastl::string &compiledSetError() const
+	{
+		return m_compiledSetError;
+	}
 	const eastl::string &root() const
 	{
 		return m_root;
@@ -208,8 +215,8 @@ class ShaderCache
 		m_autos = autos;
 	}
 
-	// The effects and aliases, sorted. Develop: effects/*.hlsl. Prebuilt: the names in C_DEPLOYED_EFFECTS only, so
-	// files an older deployment left in the folder are ignored.
+	// The effects and aliases, sorted. Develop: effects/*.hlsl and the compiled set's effects without a source here.
+	// Prebuilt: the names in C_DEPLOYED_EFFECTS only, so files an older deployment left in the folder are ignored.
 	void listEffects(eastl::vector<eastl::string> &names) const;
 	// The effect an alias names (effects/aliases.txt), or the name itself.
 	eastl::string effectOf(const char *name) const;
@@ -286,10 +293,15 @@ class ShaderCache
 	// For the watcher: true when the table changed since the last call, including when it now fails to read or
 	// validate (error says why).
 	bool remapChanged(eastl::string &error);
-	// Copies everything a Prebuilt cache reads (*.desc, ABI-tagged *.dxil, aliases.txt, *.remap) into <dir>/effects
-	// and writes <dir>/effects/C_DEPLOYED_EFFECTS listing the effects of the source tree. false with the file that
-	// could not be copied or written.
-	bool deploy(const char *dir, uint32_t &files, eastl::string &error) const;
+	// Copies what a Prebuilt cache reads into <dir>/effects: each effect's <effect>.desc and ABI-tagged
+	// <effect>.*.dxil - every effect of the source tree, or only the effects named in `effects` - and, for the whole
+	// tree, aliases.txt and *.remap. A folder deployed before keeps its other effects: <dir>/effects/
+	// C_DEPLOYED_EFFECTS then lists the effects it listed and the ones deployed now, and an effect deployed again loses
+	// its old .desc and .dxil files first, so no variant of an older build stays. So a tree that holds only some of a
+	// set's sources deploys them over that set. false with the effect that is not in the tree or the file that could
+	// not be removed, copied or written.
+	bool deploy(const char *dir, uint32_t &files, eastl::string &error,
+				const eastl::vector<eastl::string> *effects = nullptr) const;
 	// A hash of the names and bytes of every compiled shader in the folder (Prebuilt: deployed effects only), for a
 	// disk pipeline cache header.
 	uint64_t shaderSetHash() const;
@@ -307,6 +319,10 @@ class ShaderCache
 	bool updateVariant(const EffectDesc &desc, const TechniqueDesc &technique, const PassDesc &pass, Stage stage,
 					   const SelectionValues &values, Path path, bool checkOnly, Round &round, BuildEntry &report);
 	void readAliases(eastl::vector<eastl::pair<eastl::string, eastl::string>> &aliases) const;
+	// Develop: the effects and aliases of the source tree alone (what updateAll builds and deploy copies)
+	void treeEffects(eastl::vector<eastl::string> &names) const;
+	// Develop: the compiled set that serves `name` (an effect or alias without a source in the tree), else null
+	ShaderCache *compiledSetFor(const char *name) const;
 	bool deployedEffect(const eastl::string &effect) const; // Prebuilt: whether C_DEPLOYED_EFFECTS names it
 	bool loadDescription(EffectDesc &desc, const eastl::string &path, eastl::string &error) const;
 	// Checks a description against the host's layout hashes (expectLayouts) and, in Develop, the registered
@@ -314,6 +330,8 @@ class ShaderCache
 	bool acceptDescription(const EffectDesc &desc, eastl::string &messages) const;
 
 	eastl::string			  m_root;
+	ShaderCache				 *m_compiledSet = nullptr; // Develop: open's compiledSet, owned
+	eastl::string			  m_compiledSetError;
 	eastl::vector<eastl::string> m_deployed; // Prebuilt: the names in C_DEPLOYED_EFFECTS, sorted
 	eastl::string			  m_sourcePrefix, m_preludePath;
 	ShaderPolicy			  m_policy;

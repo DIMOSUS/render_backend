@@ -55,7 +55,13 @@ if (!cache.open(shaderRoot, render_backend::shader::ShaderCache::Mode::Develop, 
   they are requested.
 - **Prebuilt** reads only compiled files and never loads DXC. The folder must contain
   `effects/deployed_effects.txt`, and only the effects it lists are served. `ShaderCache::deploy` writes such a
-  folder from a Develop tree. Always deploy descriptions and bytecode together.
+  folder from a Develop tree. Always deploy descriptions and bytecode together. Deploying into a folder that
+  already holds a set replaces only the deployed effects and adds them to its list, so a tree with the sources of
+  some effects (or the effects named to `deploy`) updates those effects of a complete set.
+
+A Develop cache can be opened over a deployed set as well (`open`'s `compiledSet`): an effect without a source in
+the tree is then served from that set, so a tree with only some effects' sources runs and hot-reloads over a
+complete set. A description without the cache's policy hash (another build, a damaged file) is always refused.
 
 `getShader` returns the bytecode of one stage of a pass for a set of selection values, together with its entry
 point. `pipelines` lists every pipeline an effect can need, each with a stable hash, so they can be created at

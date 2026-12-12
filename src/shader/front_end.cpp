@@ -3454,7 +3454,7 @@ void layoutHeaders(const LayoutHeaderPolicy &headers, const ShaderRecordAbi *rec
 	appendf(host, "// Host effects (shared records and GPU layer effects are in %s): the records the renderer\n",
 			headers.sharedHeader);
 	host += "// fills for each effect (frame record, instance data, material record), the registers the front-end\n"
-			"// assigned, and the layout hash of every effect, which ShaderCache::expectLayouts compares against.\n"
+			"// assigned, and the layout hash of every effect, which the shader cache compares descriptions against (expectLayouts).\n"
 			"#pragma once\n";
 	appendf(host, "#include \"%s\"\n#include <render_backend/shader/effect_desc.hpp>\n\nnamespace render_backend::shader::layout\n{\n",
 			headers.sharedHeader);

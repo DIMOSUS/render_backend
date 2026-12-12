@@ -6,6 +6,7 @@
 #include <render_backend/shader/effect_desc.hpp>
 #include <render_backend/shader/auto_constants.hpp>
 #include <render_backend/shader/shader_cache.hpp>
+#include <EASTL/algorithm.h>
 #include <EASTL/map.h>
 #include <EASTL/sort.h>
 #include <windows.h>
@@ -116,6 +117,30 @@ bool writeFile(const eastl::string &path, const void *data, size_t size)
 	if (!ok)
 		DeleteFileA(temp.c_str());
 	return ok;
+}
+
+// The effect names of a C_DEPLOYED_EFFECTS file, sorted; false when there is no such file.
+bool readDeployedList(const eastl::string &path, eastl::vector<eastl::string> &names)
+{
+	names.clear();
+	eastl::string text;
+	if (!readText(path, text))
+		return false;
+	size_t start = 0;
+	while (start < text.size())
+	{
+		size_t end = text.find('\n', start);
+		if (end == eastl::string::npos)
+			end = text.size();
+		eastl::string name = text.substr(start, end - start);
+		while (!name.empty() && (name.back() == '\r' || name.back() == ' '))
+			name.pop_back();
+		if (!name.empty())
+			names.push_back(name);
+		start = end + 1;
+	}
+	eastl::sort(names.begin(), names.end());
+	return true;
 }
 
 eastl::string fullPath(const char *path)
@@ -719,12 +744,27 @@ struct ShaderCache::Round
 
 //----------------------------------------------------------------------------------------------------------------------
 ShaderCache::ShaderCache() = default;
-ShaderCache::~ShaderCache() = default;
+ShaderCache::~ShaderCache()
+{
+	delete m_compiledSet;
+}
 
 //----------------------------------------------------------------------------------------------------------------------
 bool ShaderCache::open(const char *rootDir, Mode mode, eastl::string &error, const char *dxcPath,
-					   const ShaderPolicy &policy)
+					   const ShaderPolicy &policy, const char *compiledSet)
 {
+	delete m_compiledSet;
+	m_compiledSet = nullptr;
+	m_compiledSetError.clear();
+	if (mode == Mode::Develop && compiledSet != nullptr && *compiledSet != 0)
+	{
+		m_compiledSet = new ShaderCache;
+		if (!m_compiledSet->open(compiledSet, Mode::Prebuilt, m_compiledSetError, nullptr, policy))
+		{
+			delete m_compiledSet;
+			m_compiledSet = nullptr;
+		}
+	}
 	if (policy.entries == EntryModel::RendererRecords &&
 		(policy.recordAbi == nullptr || policy.recordAbi->entries == nullptr))
 	{
@@ -760,26 +800,11 @@ bool ShaderCache::open(const char *rootDir, Mode mode, eastl::string &error, con
 	if (mode == Mode::Prebuilt)
 	{
 		// The deployed list defines the effects of this folder, whatever else an older deployment left in it.
-		eastl::string text;
-		if (!readText(m_root + "\\effects\\" + C_DEPLOYED_EFFECTS, text))
+		if (!readDeployedList(m_root + "\\effects\\" + C_DEPLOYED_EFFECTS, m_deployed))
 		{
 			error = eastl::string("no ") + C_DEPLOYED_EFFECTS + " in " + m_root + "\\effects (deploy the shader set again)";
 			return false;
 		}
-		size_t start = 0;
-		while (start < text.size())
-		{
-			size_t end = text.find('\n', start);
-			if (end == eastl::string::npos)
-				end = text.size();
-			eastl::string name = text.substr(start, end - start);
-			while (!name.empty() && (name.back() == '\r' || name.back() == ' '))
-				name.pop_back();
-			if (!name.empty())
-				m_deployed.push_back(name);
-			start = end + 1;
-		}
-		eastl::sort(m_deployed.begin(), m_deployed.end());
 		return true;
 	}
 	return m_compiler.load(dxcPath, error);
@@ -797,9 +822,8 @@ bool ShaderCache::loadDescription(EffectDesc &desc, const eastl::string &path, e
 {
 	if (!desc.load(path.c_str(), error))
 		return false;
-	// Older renderer-record packs have no policy hash. They still require an explicit record-mode consumer.
-	if (desc.entryModel == m_policy.entries &&
-		(desc.policyHash == m_policyHash || (desc.policyHash == 0 && desc.entryModel == EntryModel::RendererRecords)))
+	// The policy hash is every description's own (a damaged file or one without the line is refused)
+	if (desc.entryModel == m_policy.entries && desc.policyHash == m_policyHash)
 		return true;
 	error = path + ": the shader description was compiled with a different source/entry policy";
 	return false;
@@ -890,7 +914,34 @@ eastl::string ShaderCache::effectOf(const char *name) const
 	return effect;
 }
 
+ShaderCache *ShaderCache::compiledSetFor(const char *name) const
+{
+	if (m_compiledSet == nullptr)
+		return nullptr;
+	const eastl::string effect = effectOf(name);
+	if (GetFileAttributesA((m_root + "\\effects\\" + effect + ".hlsl").c_str()) != INVALID_FILE_ATTRIBUTES)
+		return nullptr;
+	const eastl::string compiled = m_compiledSet->effectOf(effect.c_str());
+	return m_compiledSet->deployedEffect(compiled) ? m_compiledSet : nullptr;
+}
+
 void ShaderCache::listEffects(eastl::vector<eastl::string> &names) const
+{
+	if (m_mode == Mode::Prebuilt || m_compiledSet == nullptr)
+	{
+		treeEffects(names);
+		return;
+	}
+	treeEffects(names);
+	eastl::vector<eastl::string> compiled;
+	m_compiledSet->listEffects(compiled);
+	for (const eastl::string &name : compiled)
+		if (eastl::find(names.begin(), names.end(), name) == names.end() && compiledSetFor(name.c_str()) != nullptr)
+			names.push_back(name);
+	eastl::sort(names.begin(), names.end());
+}
+
+void ShaderCache::treeEffects(eastl::vector<eastl::string> &names) const
 {
 	names.clear();
 	if (m_mode == Mode::Prebuilt)
@@ -1142,6 +1193,8 @@ bool ShaderCache::updateVariant(const EffectDesc &desc, const TechniqueDesc &tec
 //----------------------------------------------------------------------------------------------------------------------
 bool ShaderCache::loadEffect(const char *name, EffectDesc &desc, eastl::string &error)
 {
+	if (ShaderCache *compiled = compiledSetFor(name))
+		return compiled->loadEffect(m_compiledSet->effectOf(effectOf(name).c_str()).c_str(), desc, error);
 	ExclusiveLock		lock(m_lock);
 	const eastl::string effect = effectOf(name);
 	if (m_mode == Mode::Prebuilt && !deployedEffect(effect))
@@ -1172,8 +1225,7 @@ bool ShaderCache::loadEffect(const char *name, EffectDesc &desc, eastl::string &
 		if (manifest.read(path + ".dep") && readText(path, text) &&
 			hashOf(text.data(), text.size()) == manifest.output && previous.parse(text.data(), text.size(), ignored) &&
 			previous.name == effect && previous.entryModel == m_policy.entries &&
-			(previous.policyHash == m_policyHash ||
-			 (previous.policyHash == 0 && previous.entryModel == EntryModel::RendererRecords)) &&
+			previous.policyHash == m_policyHash &&
 			acceptDescription(previous, ignored))
 			desc = eastl::move(previous);
 	}
@@ -1185,6 +1237,9 @@ bool ShaderCache::getShader(const char *effect, const char *technique, const cha
 							const SelectionValues &values, eastl::vector<uint8_t> &bytecode, BuildEntry &report,
 							Path path)
 {
+	if (ShaderCache *compiled = compiledSetFor(effect))
+		return compiled->getShader(m_compiledSet->effectOf(effectOf(effect).c_str()).c_str(), technique, pass, stage,
+								   values, bytecode, report, path);
 	ExclusiveLock lock(m_lock);
 	report = BuildEntry();
 	const eastl::string name = effectOf(effect);
@@ -1335,7 +1390,7 @@ void ShaderCache::updateAll(bool checkOnly, eastl::vector<BuildEntry> &report, V
 	Round round(m_policy, m_policyHash);
 	round.root = m_root;
 	eastl::vector<eastl::string> names;
-	listEffects(names);
+	treeEffects(names);
 	for (const eastl::string &name : names)
 	{
 		if (effectOf(name.c_str()) != name)
@@ -1584,7 +1639,7 @@ bool ShaderCache::loadRemap(eastl::string &error, bool retryRejected)
 	eastl::vector<eastl::string> passthrough;
 	eastl::string				 problem;
 	if (!read)
-		problem = table.empty() ? eastl::string("no remap table set (ShaderCache::setRemapTable)")
+		problem = table.empty() ? eastl::string("no remap table set (the host names it before the first lookup)")
 								: table + ": no remap table";
 	else
 	{
@@ -1786,7 +1841,7 @@ bool ShaderCache::findPipeline(const EffectDesc &desc, const eastl::vector<Pipel
 			(path == Path::Meshlets ? "as meshlets"
 			 : path == Path::Pool	? "from the pools"
 									: "from its own vertices") +
-			" (front::geometryPaths: one path per pass; its own vertices besides it with \"Vertices = true;\")";
+			" (a pass has one geometry path; its own vertices besides it with \"Vertices = true;\")";
 	return false;
 }
 
@@ -1812,53 +1867,115 @@ bool ShaderCache::pipelineShaders(const char *effect, const PipelineDesc					  &
 	return true;
 }
 
-bool ShaderCache::deploy(const char *dir, uint32_t &files, eastl::string &error) const
+bool ShaderCache::deploy(const char *dir, uint32_t &files, eastl::string &error,
+						 const eastl::vector<eastl::string> *effects) const
 {
 	files = 0;
-	const eastl::string to = eastl::string(dir) + "\\effects";
-	CreateDirectoryA(dir, nullptr);
-	CreateDirectoryA(to.c_str(), nullptr);
-	const eastl::string bytecodePattern = eastl::string("*") + C_BYTECODE_ABI_SUFFIX + ".dxil";
-	for (const char *pattern : {"*.desc", bytecodePattern.c_str(), "aliases.txt", "*.remap"})
-	{
-		WIN32_FIND_DATAA found;
-		HANDLE			 search = FindFirstFileA((m_root + "\\effects\\" + pattern).c_str(), &found);
-		if (search == INVALID_HANDLE_VALUE)
-			continue;
-		do
-		{
-			const eastl::string from = m_root + "\\effects\\" + found.cFileName;
-			if (!CopyFileA(from.c_str(), (to + "\\" + found.cFileName).c_str(), FALSE))
-			{
-				error = "cannot copy " + from + " to " + to;
-				FindClose(search);
-				return false;
-			}
-			++files;
-		} while (FindNextFileA(search, &found));
-		FindClose(search);
-	}
-	// The deployed list names the effects of the source tree (listEffects in Develop mode) without the aliases, which
-	// aliases.txt carries.
-	eastl::vector<eastl::string> effects;
-	listEffects(effects);
+	// The tree's effects without the aliases, which aliases.txt carries; or the named ones of them.
+	eastl::vector<eastl::string> names, tree;
+	treeEffects(names);
 	eastl::vector<eastl::pair<eastl::string, eastl::string>> aliases;
 	readAliases(aliases);
-	eastl::string list;
-	for (const eastl::string &effect : effects)
+	for (const eastl::string &name : names)
 	{
 		bool alias = false;
 		for (const auto &a : aliases)
-			alias = alias || a.first == effect;
+			alias = alias || a.first == name;
 		if (!alias)
-			list += effect + "\n";
+			tree.push_back(name);
 	}
-	const eastl::string listPath = to + "\\" + C_DEPLOYED_EFFECTS;
-	if (!writeFile(listPath, list.data(), list.size()))
+	eastl::vector<eastl::string> deployed;
+	if (effects == nullptr)
+		deployed = tree;
+	else
+		for (const eastl::string &name : *effects)
+		{
+			const eastl::string *found = nullptr;
+			for (const eastl::string &effect : tree)
+				if (_stricmp(effect.c_str(), name.c_str()) == 0)
+					found = &effect;
+			if (found == nullptr)
+				return error = name + " is no effect of " + m_root + "\\effects", false;
+			deployed.push_back(*found);
+		}
+
+	// The files of a folder whose names start with "<effect>." and end with the suffix (the long name decides: a
+	// pattern also matches a long name by its 8.3 alias).
+	auto filesOf = [](const eastl::string &folder, const eastl::string &effect, const eastl::string &suffix)
 	{
-		error = "cannot write " + listPath;
-		return false;
+		eastl::vector<eastl::string> out;
+		WIN32_FIND_DATAA			 found;
+		HANDLE search = FindFirstFileA((folder + "\\" + effect + ".*").c_str(), &found);
+		if (search == INVALID_HANDLE_VALUE)
+			return out;
+		do
+		{
+			const eastl::string name = found.cFileName;
+			if (name.size() >= effect.size() + suffix.size() && _strnicmp(name.c_str(), effect.c_str(), effect.size()) == 0 &&
+				name[effect.size()] == '.' && _stricmp(name.c_str() + name.size() - suffix.size(), suffix.c_str()) == 0)
+				out.push_back(name);
+		} while (FindNextFileA(search, &found));
+		FindClose(search);
+		return out;
+	};
+	const eastl::string from = m_root + "\\effects";
+	const eastl::string to = eastl::string(dir) + "\\effects";
+	CreateDirectoryA(dir, nullptr);
+	CreateDirectoryA(to.c_str(), nullptr);
+	auto copy = [&](const eastl::string &name)
+	{
+		if (!CopyFileA((from + "\\" + name).c_str(), (to + "\\" + name).c_str(), FALSE))
+			return error = "cannot copy " + from + "\\" + name + " to " + to, false;
+		++files;
+		return true;
+	};
+	const eastl::string bytecode = eastl::string(C_BYTECODE_ABI_SUFFIX) + ".dxil";
+	for (const eastl::string &effect : deployed)
+	{
+		// An effect deployed again: its old description and every variant of the old build go first, whatever ABI.
+		for (const char *suffix : {".desc", ".dxil"})
+			for (const eastl::string &old : filesOf(to, effect, suffix))
+				if (!DeleteFileA((to + "\\" + old).c_str()))
+					return error = "cannot remove " + to + "\\" + old, false;
+		for (const eastl::string &suffix : {eastl::string(".desc"), bytecode})
+			for (const eastl::string &name : filesOf(from, effect, suffix))
+				if (!copy(name))
+					return false;
 	}
+	if (effects == nullptr)
+		for (const char *pattern : {"aliases.txt", "*.remap"})
+		{
+			WIN32_FIND_DATAA found;
+			HANDLE			 search = FindFirstFileA((from + "\\" + pattern).c_str(), &found);
+			if (search == INVALID_HANDLE_VALUE)
+				continue;
+			bool ok = true;
+			do
+				ok = copy(found.cFileName);
+			while (ok && FindNextFileA(search, &found));
+			FindClose(search);
+			if (!ok)
+				return false;
+		}
+
+	// The list: the effects deployed now and those a deployment before listed.
+	const eastl::string			 listPath = to + "\\" + C_DEPLOYED_EFFECTS;
+	eastl::vector<eastl::string> listed;
+	readDeployedList(listPath, listed);
+	for (const eastl::string &effect : deployed)
+	{
+		bool known = false;
+		for (const eastl::string &name : listed)
+			known = known || _stricmp(name.c_str(), effect.c_str()) == 0;
+		if (!known)
+			listed.push_back(effect);
+	}
+	eastl::sort(listed.begin(), listed.end());
+	eastl::string list;
+	for (const eastl::string &effect : listed)
+		list += effect + "\n";
+	if (!writeFile(listPath, list.data(), list.size()))
+		return error = "cannot write " + listPath, false;
 	++files;
 	return true;
 }
@@ -1894,6 +2011,12 @@ uint64_t ShaderCache::shaderSetHash() const
 		for (int i = 0; i < 8; ++i)
 			hash = (hash ^ static_cast<uint8_t>(h >> (i * 8))) * 1099511628211ull;
 	}
+	if (m_compiledSet != nullptr) // the shaders it serves are part of this set
+	{
+		const uint64_t h = m_compiledSet->shaderSetHash();
+		for (int i = 0; i < 8; ++i)
+			hash = (hash ^ static_cast<uint8_t>(h >> (i * 8))) * 1099511628211ull;
+	}
 	return hash;
 }
 
@@ -1901,7 +2024,7 @@ bool ShaderCache::layoutHeaders(const LayoutHeaderPolicy &headers, const eastl::
 								eastl::string &layer, eastl::string &host, eastl::string &error)
 {
 	eastl::vector<eastl::string> names;
-	listEffects(names);
+	treeEffects(names);
 	eastl::vector<EffectDesc> descs;
 	for (const eastl::string &name : names)
 	{
