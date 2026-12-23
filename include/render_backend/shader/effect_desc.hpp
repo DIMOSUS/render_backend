@@ -365,6 +365,7 @@ struct PipelineDesc
 	eastl::string	pass;
 	Path			path = Path::Vertices;
 	SelectionValues values; // the selections the pass reads at this pipeline's values; the others at their defaults
+	eastl::vector<SelectionValues> sameValues; // the further ones that lead to this very pipeline
 	PassState		state;
 	TargetSetDesc	targets; // empty name: no fixed framebuffer formats
 	uint32_t		samples = 1;

@@ -32,6 +32,40 @@ technique Display
 )";
 constexpr char C_PALETTE[] = "#include \"colors.hlsli\"\n"
 							 "float PaletteColor() { return BaseColor(); }\n";
+// Alternate is read in a method that only another method calls. Two values of Side give Culled the same states.
+constexpr char C_METHODS[] = R"(
+selection bool Alternate = false : [false, true];
+selection int Side = NEARER : [NEARER = 0, FARTHER = 1, EITHER = 2];
+
+struct Paint
+{
+    float strength;
+    float Red() { return Alternate ? strength : 0.0; }
+    float4 Color() { return float4(Red(), 0, 0, 1); }
+};
+
+float4 Position(float2 position : POSITION) : SV_Position { return float4(position, 0, 1); }
+float4 Shade() : SV_Target
+{
+    Paint paint;
+    paint.strength = 0.5;
+    return paint.Color();
+}
+
+technique Display
+{
+    pass Draw
+    {
+        VertexShader = Position();
+        PixelShader = Shade();
+    }
+    pass Culled
+    {
+        VertexShader = Position();
+        CullMode = Side == NEARER ? BACK : NONE;
+    }
+}
+)";
 
 class TemporaryTree
 {
@@ -216,6 +250,55 @@ bool exercise(const fs::path &root)
 					  recovered == published,
 				  "cached bytecode failed to recover from an invalid output hash");
 }
+
+bool exerciseSelections(const fs::path &root)
+{
+	const fs::path effects = root / "effects";
+	std::error_code fileError;
+	fs::create_directories(effects, fileError);
+	if (!expect(!fileError && writeText(effects / "methods.hlsl", C_METHODS), "could not write the effect with methods"))
+		return false;
+	ShaderCache cache;
+	eastl::string error;
+	const std::string directory = root.string();
+	EffectDesc effect;
+	eastl::vector<PipelineDesc> pipelines;
+	if (!cache.open(directory.c_str(), ShaderCache::Mode::Develop, error) ||
+		!cache.loadEffect("methods", effect, error) || !cache.pipelines("methods", pipelines, error))
+		return expect(false, error.c_str());
+	const int32_t alternate = effect.findSelection("Alternate");
+	const int32_t side = effect.findSelection("Side");
+	if (!expect(alternate >= 0 && side >= 0, "the effect lost a selection"))
+		return false;
+	const auto find = [&](const char *pass, int32_t selection, int32_t value)
+	{
+		SelectionValues values;
+		effect.defaults(values);
+		values[selection] = value;
+		const PipelineDesc *found = nullptr;
+		if (!ShaderCache::findPipeline(effect, pipelines, "Display", pass, Path::Vertices, values, found, error))
+			std::fprintf(stderr, "%s\n", error.c_str());
+		return found;
+	};
+
+	const PipelineDesc *const plain = find("Draw", alternate, 0);
+	const PipelineDesc *const alternative = find("Draw", alternate, 1);
+	eastl::vector<uint8_t> plainCode[C_STAGES], alternativeCode[C_STAGES];
+	if (!expect(plain && alternative && cache.pipelineShaders("methods", *plain, plainCode, error) &&
+					cache.pipelineShaders("methods", *alternative, alternativeCode, error),
+				"no pipeline for a value of a selection that a method reads"))
+		return false;
+	constexpr auto ps = uint32_t(Stage::Pixel);
+	if (!expect(!plainCode[ps].empty() && !alternativeCode[ps].empty() && plainCode[ps] != alternativeCode[ps],
+				"a selection that a method reads must vary the pixel bytecode"))
+		return false;
+
+	const PipelineDesc *const nearer = find("Culled", side, 0);
+	const PipelineDesc *const farther = find("Culled", side, 1);
+	const PipelineDesc *const either = find("Culled", side, 2);
+	return expect(nearer && farther && nearer != farther && either == farther && pipelines.size() == 4,
+				  "values with the same states must share one pipeline");
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -227,5 +310,7 @@ int main(int argc, char **argv)
 		return 1;
 	const bool ok = exercise(tree.path);
 	std::printf("shader permutations, cache invalidation and reload recovery: %s\n", ok ? "PASS" : "FAIL");
-	return ok ? 0 : 1;
+	const bool areFound = exerciseSelections(tree.path / "selections");
+	std::printf("selections in methods, values with the same pipeline: %s\n", areFound ? "PASS" : "FAIL");
+	return ok && areFound ? 0 : 1;
 }

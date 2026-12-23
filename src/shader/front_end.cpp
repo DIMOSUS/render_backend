@@ -13,7 +13,7 @@
 
 namespace render_backend::shader::front
 {
-const char *const C_FRONTEND_VERSION = "render-fx 16";
+const char *const C_FRONTEND_VERSION = "render-fx 17";
 
 namespace
 {
@@ -1764,7 +1764,15 @@ bool Effect::parse(const char *effectName, const char *sourceRel, const eastl::s
 				return p.failAt(use.token, "Pin " + use.selection + " = " + text + ": not one of its values");
 		}
 	}
-	// The selections each stage reads by name, in its function and every function it calls.
+	auto isFunction = [&](const eastl::string &name)
+	{
+		for (const Function &f : m_functions)
+			if (f.name == name)
+				return true;
+		return false;
+	};
+	// The selections each stage reads by name, in its function and every function and method it calls. A call is found by
+	// the name alone: a method of the same name in another structure counts as called too.
 	auto readsOf = [&](const eastl::string &function, eastl::vector<eastl::string> &out)
 	{
 		out.clear();
@@ -1785,7 +1793,7 @@ bool Effect::parse(const char *effectName, const char *sourceRel, const eastl::s
 				{
 					if (desc.findSelection(id.c_str()) >= 0 && eastl::find(out.begin(), out.end(), id) == out.end())
 						out.push_back(id);
-					if (findFunction(id))
+					if (isFunction(id))
 						todo.push_back(id);
 				}
 			}
@@ -2738,10 +2746,13 @@ void pipelines(const EffectDesc &desc, eastl::vector<PipelineDesc> &out, const S
 								if (!pd.shaders[st].empty())
 									appendf(pd.key, " %u=%s", st, pd.shaders[st].c_str());
 							pd.hash = fnv(pd.key);
-							bool seen = false;
-							for (const PipelineDesc &other : out)
-								seen = seen || other.hash == pd.hash;
-							if (!seen)
+							PipelineDesc *same = nullptr;
+							for (PipelineDesc &other : out)
+								if (other.hash == pd.hash)
+									same = &other;
+							if (same)
+								same->sameValues.push_back(values);
+							else
 								out.push_back(pd);
 						}
 				}

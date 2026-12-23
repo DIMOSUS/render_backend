@@ -65,7 +65,8 @@ complete set. A description without the cache's policy hash (another build, a da
 
 `getShader` returns the bytecode of one stage of a pass for a set of selection values, together with its entry
 point. `pipelines` lists every pipeline an effect can need, each with a stable hash, so they can be created at
-startup and stored in a disk pipeline cache keyed by `shaderSetHash`.
+startup and stored in a disk pipeline cache keyed by `shaderSetHash`. `findPipeline` finds the one of a draw in that
+list by the values of its selections; values that give a pass the same states and shaders share one.
 
 The cache writes `<name>.desc` and, per variant, a `.dxil` and a `.dep` manifest next to the sources. A
 manifest records the hashes of the source and of every file it includes, and the compiler version, entry,

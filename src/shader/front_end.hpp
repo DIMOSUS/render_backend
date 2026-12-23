@@ -103,7 +103,7 @@ bool variantOf(const EffectDesc &desc, const PassDesc &pass, Stage stage, const 
 void combinations(const EffectDesc &desc, const PassDesc &pass, Stage stage, eastl::vector<SelectionValues> &out);
 
 // every pipeline of the effect: per pass, the values of only the selections the pass reads (its states and its
-// shaders), within its pins, x its target sets x its paths; deduplicated by key
+// shaders), within its pins, x its target sets x its paths; one for each key (PipelineDesc::sameValues has the rest)
 void pipelines(const EffectDesc &desc, eastl::vector<PipelineDesc> &out, const ShaderRecordAbi *abi);
 // the geometry paths of a pass: one (meshlets, else the pools, else its own vertices), its own vertices besides the
 // other when the pass says "Vertices = true;"; a pass with its own mesh shader: meshlets; a dispatch: Vertices

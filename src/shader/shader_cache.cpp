@@ -1823,7 +1823,9 @@ bool ShaderCache::findPipeline(const EffectDesc &desc, const eastl::vector<Pipel
 	for (int32_t s : used)
 		reduced[s] = full[s];
 	for (const PipelineDesc &pd : list)
-		if (pd.technique == technique && pd.pass == pass && pd.path == path && pd.values == reduced)
+		if (pd.technique == technique && pd.pass == pass && pd.path == path &&
+			(pd.values == reduced ||
+			 eastl::find(pd.sameValues.begin(), pd.sameValues.end(), reduced) != pd.sameValues.end()))
 		{
 			if (out)
 			{
