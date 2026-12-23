@@ -68,6 +68,10 @@ point. `pipelines` lists every pipeline an effect can need, each with a stable h
 startup and stored in a disk pipeline cache keyed by `shaderSetHash`. `findPipeline` finds the one of a draw in that
 list by the values of its selections; values that give a pass the same states and shaders share one.
 
+A pass varies by the selections that its states name and that its functions read, followed by name through functions,
+methods, defaults of parameters and initializers of globals. In an operator, a namespace or a struct with a base or a
+template they cannot be followed, and a selection there is an error.
+
 The cache writes `<name>.desc` and, per variant, a `.dxil` and a `.dep` manifest next to the sources. A
 manifest records the hashes of the source and of every file it includes, and the compiler version, entry,
 selection values, profile, options and source policy. A variant is rebuilt only when one of these changes.

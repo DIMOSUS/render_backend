@@ -1503,8 +1503,13 @@ bool ShaderCache::pipelines(const char *effect, eastl::vector<PipelineDesc> &out
 	EffectDesc desc;
 	if (!loadEffect(effect, desc, error))
 		return false;
-	front::pipelines(desc, out, m_policy.recordAbi);
+	pipelines(desc, out);
 	return true;
+}
+
+void ShaderCache::pipelines(const EffectDesc &desc, eastl::vector<PipelineDesc> &out) const
+{
+	front::pipelines(desc, out, m_policy.recordAbi);
 }
 
 namespace
@@ -1809,6 +1814,11 @@ bool ShaderCache::findPipeline(const EffectDesc &desc, const eastl::vector<Pipel
 	if (full.size() != desc.selections.size())
 		desc.defaults(full);
 	eastl::string which;
+	if (!desc.declares(full, which))
+	{
+		error = desc.source + ": " + technique + "/" + pass + ": " + which;
+		return false;
+	}
 	if (!front::pinned(desc, *p, full, which))
 	{
 		error = desc.source + ": " + technique + "/" + pass + ": " + which + " is not among the pass's pipelines (" +

@@ -460,6 +460,8 @@ class EffectDesc
 
 	// Every selection's default.
 	void defaults(SelectionValues &values) const;
+	// Whether each value is one that its selection declares; false with the wrong one in error.
+	bool declares(const SelectionValues &values, eastl::string &error) const;
 	// Carries values over from an older description of this effect (before a hot reload) by selection name. A
 	// selection both declare keeps its value if this description still lists that value; the rest get defaults. Use it
 	// when a Description change arrives (selections may be added, dropped or reordered).

@@ -257,8 +257,11 @@ class ShaderCache
 	// start and key a disk pipeline cache with the hashes. A draw pass without a Targets state uses the effect's
 	// TG_Scene target set if it declares one (see TargetSetDesc).
 	bool pipelines(const char *effect, eastl::vector<PipelineDesc> &out, eastl::string &error);
-	// Finds the pipeline of a draw in pipelines()' list. The values are reduced to the selections the pass reads and
-	// must lie within its pins. The path must match exactly (unlike getShader's default). false with a message for a
+	// The same for a description that loadEffect gave. With the name alone the effect is loaded again, and an edit in
+	// between makes a list that does not fit the description.
+	void pipelines(const EffectDesc &desc, eastl::vector<PipelineDesc> &out) const;
+	// Finds the pipeline of a draw in pipelines()' list. Every value must be one that its selection declares. The values are
+	// reduced to the selections the pass reads and must lie within its pins. The path must match exactly (unlike getShader's default). false with a message for a
 	// pinned-out value (names the Pin to widen), a path the pass is not drawn by, or a pass drawn into several target
 	// sets (the caller then picks by PipelineDesc::targets).
 	static bool findPipeline(const EffectDesc &desc, const eastl::vector<PipelineDesc> &list, const char *technique,

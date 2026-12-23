@@ -13,7 +13,7 @@
 
 namespace render_backend::shader::front
 {
-const char *const C_FRONTEND_VERSION = "render-fx 17";
+const char *const C_FRONTEND_VERSION = "render-fx 18";
 
 namespace
 {
@@ -511,6 +511,8 @@ class Parser
 	bool technique();
 	bool structure();
 	bool generic();
+	void initializers(size_t first, size_t last, bool hasBlock);
+	void identifiers(size_t from, size_t to, eastl::vector<eastl::string> &out) const;
 
 	const eastl::string			   &m_s;
 	EffectDesc					   &m_desc;
@@ -1192,11 +1194,21 @@ bool Parser::structure()
 				// the variants of whatever calls it (a function of its name: calls are found by identifier)
 				Function method;
 				method.name = text(i - 1);
+				for (size_t j = m_at; j < i; ++j)
+					if (is(j, "operator"))
+						method.name.clear(); // no call names it
 				method.file = m_t[i].file;
 				method.line = m_t[i].line;
 				method.method = true;
+				size_t given = 0; // the first default of a parameter
 				while (!end() && !is(m_at, "{"))
+				{
+					if (!given && is(m_at, "="))
+						given = m_at;
 					++m_at;
+				}
+				if (given)
+					identifiers(given, m_at, method.idents);
 				int depth = 0;
 				while (!end())
 				{
@@ -1239,6 +1251,59 @@ bool Parser::structure()
 		return false;
 	skipSemicolon();
 	return true;
+}
+
+void Parser::identifiers(size_t from, size_t to, eastl::vector<eastl::string> &out) const
+{
+	for (size_t i = from; i < to; ++i)
+		if (m_t[i].kind == T_IDENT)
+			out.push_back(text(i));
+}
+
+// The declaration of tokens first to last, no function: each global with an initializer is recorded like a function of its
+// name, so that what reads it reads what the initializer names. A block without one (a struct with a base or a template,
+// a namespace) is recorded without a name.
+void Parser::initializers(size_t first, size_t last, bool hasBlock)
+{
+	size_t value = 0; // where the first initializer begins; the globals of one declaration share them all
+	size_t recorded = m_functions.size();
+	int	   depth = 0;
+	for (size_t i = first; i < last; ++i)
+	{
+		if (is(i, "(") || is(i, "[") || is(i, "{"))
+			++depth;
+		else if (is(i, ")") || is(i, "]") || is(i, "}"))
+			--depth;
+		else if (depth == 0 && is(i, "="))
+		{
+			size_t name = i - 1;
+			while (name > first && is(name, "]"))
+			{
+				while (name > first && !is(name, "["))
+					--name;
+				--name;
+			}
+			if (!value)
+				value = i + 1;
+			Function &global = m_functions.push_back();
+			global.name = text(name);
+		}
+	}
+	if (!value && !hasBlock)
+		return;
+	if (!value)
+	{
+		value = first;
+		m_functions.push_back();
+	}
+	for (; recorded < m_functions.size(); ++recorded)
+	{
+		Function &f = m_functions[recorded];
+		f.file = m_t[first].file;
+		f.line = m_t[first].line;
+		f.method = true;
+		identifiers(value, last, f.idents);
+	}
 }
 
 // anything else at file scope: a function (its signature is recorded), a declaration (a resource without a register
@@ -1330,6 +1395,7 @@ bool Parser::generic()
 				++start;
 			} while (start < open && d > 0);
 			f.attributes += m_s.substr(m_t[from].begin, m_t[start - 1].end - m_t[from].begin);
+			identifiers(from, start, f.idents);
 		}
 		for (size_t i = start; i < open - 1; ++i)
 			if (!is(i, "inline") && !is(i, "static") && !is(i, "precise") && !is(i, "export"))
@@ -1355,6 +1421,12 @@ bool Parser::generic()
 		++m_at;
 		if (is(m_at, ":") && isIdentAt(m_at + 1))
 			f.returnSemantic = text(m_at + 1);
+		for (size_t i = open; i < keep; ++i)
+			if (is(i, "="))
+			{
+				identifiers(i, keep, f.idents); // defaults of parameters
+				break;
+			}
 		m_at = keep;
 		depth = 0;
 		while (!end())
@@ -1374,7 +1446,8 @@ bool Parser::generic()
 		skipSemicolon();
 		return true;
 	}
-	if (is(m_at, "{"))
+	const bool hasBlock = is(m_at, "{");
+	if (hasBlock)
 	{
 		// an initialiser list: on to the ';'
 		depth = 0;
@@ -1444,6 +1517,7 @@ bool Parser::generic()
 				m_desc.registers.back().name = text(i);
 		}
 	}
+	initializers(first, m_at, hasBlock);
 	if (is(m_at, ";"))
 		++m_at;
 	return true;
@@ -1805,6 +1879,28 @@ bool Effect::parse(const char *effectName, const char *sourceRel, const eastl::s
 			for (uint32_t st = 0; st < C_STAGES; ++st)
 				if (!pass.shaders[st].empty())
 					readsOf(pass.shaders[st].function, pass.shaders[st].reads);
+	// Nothing tells who uses what has no name: a selection there would silently keep its default.
+	for (const Function &f : m_functions)
+	{
+		if (!f.name.empty())
+			continue;
+		for (const eastl::string &id : f.idents)
+		{
+			eastl::vector<eastl::string> reads;
+			if (desc.findSelection(id.c_str()) >= 0)
+				reads.push_back(id);
+			else if (isFunction(id))
+				readsOf(id, reads);
+			if (reads.empty())
+				continue;
+			char line[16];
+			snprintf(line, sizeof line, ":%u", f.line);
+			error = m_files[f.file] + line + ": error: the selection " + reads[0] +
+					" is read in an operator, or in a namespace or a struct with a base or a template: the passes that use "
+					"it cannot be found there; read it in a function or in a named method of a plain struct";
+			return false;
+		}
+	}
 
 	// Collect the vertex inputs and choose the geometry paths. A pass with "Meshlets = true;" or
 	// "PoolVertices = true;" is drawn from the pools only if its vertex function reads nothing beyond a pool vertex.
@@ -2362,20 +2458,8 @@ bool argumentValue(const EffectDesc &desc, const eastl::string &arg, const Selec
 bool variantOf(const EffectDesc &desc, const PassDesc &pass, Stage stage, const SelectionValues &values, Path path,
 			   eastl::string &variant, eastl::string &entry, eastl::string &error, const ShaderRecordAbi *abi)
 {
-	for (size_t i = 0; i < values.size() && i < desc.selections.size(); ++i)
-	{
-		bool listed = false;
-		for (const SelectionDesc::Value &v : desc.selections[i].values)
-			listed = listed || v.value == values[i];
-		if (!listed)
-		{
-			char text[160];
-			snprintf(text, sizeof text, "%s = %d is not one of its declared values", desc.selections[i].name.c_str(),
-					 values[i]);
-			error = text;
-			return false;
-		}
-	}
+	if (!desc.declares(values, error))
+		return false;
 	// the meshlet path of a pass drawn from its vertex function: generated mesh and amplification entries
 	const bool generated = (stage == Stage::Mesh || stage == Stage::Amplification) && pass.shader(stage).empty();
 	if (generated)
@@ -2745,6 +2829,16 @@ void pipelines(const EffectDesc &desc, eastl::vector<PipelineDesc> &out, const S
 							for (uint32_t st = 0; st < C_STAGES; ++st)
 								if (!pd.shaders[st].empty())
 									appendf(pd.key, " %u=%s", st, pd.shaders[st].c_str());
+							// Generated entries apply the data states, and their names have them. Authored ones do not:
+							// they are the caller's.
+							if (desc.entryModel == EntryModel::Authored)
+							{
+								appendf(pd.key, " alphatest=%d", state.alphaTest);
+								for (const eastl::string *data :
+									 {&state.blendEnable, &state.srcBlend, &state.destBlend, &state.separateAlphaBlend,
+									  &state.srcBlendAlpha, &state.destBlendAlpha, &state.alphaRef, &state.backFaceCull})
+									pd.key += "," + *data;
+							}
 							pd.hash = fnv(pd.key);
 							PipelineDesc *same = nullptr;
 							for (PipelineDesc &other : out)

@@ -793,13 +793,8 @@ bool EffectDesc::evaluate(const char *state, const eastl::string &expression, co
 	return true;
 }
 
-bool EffectDesc::resolve(const PassDesc &pass, const SelectionValues &values, PassState &out,
-						 eastl::string &error) const
+bool EffectDesc::declares(const SelectionValues &values, eastl::string &error) const
 {
-	out = PassState();
-	if (entryModel == EntryModel::Authored)
-		out.blend = BlendMode::None;
-	// a value the selection does not declare would make a variant nobody asked for (and a state number nobody meant)
 	for (size_t i = 0; i < values.size() && i < selections.size(); ++i)
 	{
 		bool listed = false;
@@ -814,6 +809,18 @@ bool EffectDesc::resolve(const PassDesc &pass, const SelectionValues &values, Pa
 			return false;
 		}
 	}
+	return true;
+}
+
+bool EffectDesc::resolve(const PassDesc &pass, const SelectionValues &values, PassState &out,
+						 eastl::string &error) const
+{
+	out = PassState();
+	if (entryModel == EntryModel::Authored)
+		out.blend = BlendMode::None;
+	// a value the selection does not declare would make a variant nobody asked for (and a state number nobody meant)
+	if (!declares(values, error))
+		return false;
 	if (pass.shader(Stage::Pixel).empty())
 		out.blend = BlendMode::None;
 	else if (pass.pixelOwnOutputs)

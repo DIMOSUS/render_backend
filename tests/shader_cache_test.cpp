@@ -32,10 +32,15 @@ technique Display
 )";
 constexpr char C_PALETTE[] = "#include \"colors.hlsli\"\n"
 							 "float PaletteColor() { return BaseColor(); }\n";
-// Alternate is read in a method that only another method calls. Two values of Side give Culled the same states.
+// Draw reads Alternate in a method that only another method calls, Global in the initializers of globals, Default in the
+// default of a parameter. Two values of Side give Culled the same states; Blended has states that only the caller applies.
 constexpr char C_METHODS[] = R"(
 selection bool Alternate = false : [false, true];
 selection int Side = NEARER : [NEARER = 0, FARTHER = 1, EITHER = 2];
+
+static const uint kCount = 2;
+static const float kShare = Alternate ? 1.0 : 0.25;
+static const float kShares[kCount * 1] = {0.5, kShare};
 
 struct Paint
 {
@@ -51,6 +56,9 @@ float4 Shade() : SV_Target
     paint.strength = 0.5;
     return paint.Color();
 }
+float4 ShadeGlobal(float4 at : SV_Position) : SV_Target { return kShares[uint(at.x) % kCount]; }
+float Given(float share = Alternate ? 1.0 : 0.25) { return share; }
+float4 ShadeDefault() : SV_Target { return Given(); }
 
 technique Display
 {
@@ -63,6 +71,49 @@ technique Display
     {
         VertexShader = Position();
         CullMode = Side == NEARER ? BACK : NONE;
+    }
+    pass Global
+    {
+        VertexShader = Position();
+        PixelShader = ShadeGlobal();
+    }
+    pass Default
+    {
+        VertexShader = Position();
+        PixelShader = ShadeDefault();
+    }
+    pass Blended
+    {
+        VertexShader = Position();
+        BlendEnable = Alternate;
+    }
+}
+)";
+// Alternate is read in an operator, by way of a function: nothing tells which passes use it.
+constexpr char C_OPERATOR[] = R"(
+selection bool Alternate = false : [false, true];
+
+float Share() { return Alternate ? 1.0 : 0.25; }
+struct Paint
+{
+    float strength;
+    float operator+(float more) { return strength + more * Share(); }
+};
+
+float4 Position(float2 position : POSITION) : SV_Position { return float4(position, 0, 1); }
+float4 Shade() : SV_Target
+{
+    Paint paint;
+    paint.strength = 0.5;
+    return paint + 1.0;
+}
+
+technique Display
+{
+    pass Draw
+    {
+        VertexShader = Position();
+        PixelShader = Shade();
     }
 }
 )";
@@ -256,7 +307,9 @@ bool exerciseSelections(const fs::path &root)
 	const fs::path effects = root / "effects";
 	std::error_code fileError;
 	fs::create_directories(effects, fileError);
-	if (!expect(!fileError && writeText(effects / "methods.hlsl", C_METHODS), "could not write the effect with methods"))
+	if (!expect(!fileError && writeText(effects / "methods.hlsl", C_METHODS) &&
+					writeText(effects / "operator.hlsl", C_OPERATOR),
+				"could not write the effects with selections"))
 		return false;
 	ShaderCache cache;
 	eastl::string error;
@@ -264,8 +317,9 @@ bool exerciseSelections(const fs::path &root)
 	EffectDesc effect;
 	eastl::vector<PipelineDesc> pipelines;
 	if (!cache.open(directory.c_str(), ShaderCache::Mode::Develop, error) ||
-		!cache.loadEffect("methods", effect, error) || !cache.pipelines("methods", pipelines, error))
+		!cache.loadEffect("methods", effect, error))
 		return expect(false, error.c_str());
+	cache.pipelines(effect, pipelines);
 	const int32_t alternate = effect.findSelection("Alternate");
 	const int32_t side = effect.findSelection("Side");
 	if (!expect(alternate >= 0 && side >= 0, "the effect lost a selection"))
@@ -281,22 +335,45 @@ bool exerciseSelections(const fs::path &root)
 		return found;
 	};
 
-	const PipelineDesc *const plain = find("Draw", alternate, 0);
-	const PipelineDesc *const alternative = find("Draw", alternate, 1);
-	eastl::vector<uint8_t> plainCode[C_STAGES], alternativeCode[C_STAGES];
-	if (!expect(plain && alternative && cache.pipelineShaders("methods", *plain, plainCode, error) &&
-					cache.pipelineShaders("methods", *alternative, alternativeCode, error),
-				"no pipeline for a value of a selection that a method reads"))
+	for (const char *pass : {"Draw", "Global", "Default"})
+	{
+		const PipelineDesc *const plain = find(pass, alternate, 0);
+		const PipelineDesc *const alternative = find(pass, alternate, 1);
+		eastl::vector<uint8_t> plainCode[C_STAGES], alternativeCode[C_STAGES];
+		if (!expect(plain && alternative && cache.pipelineShaders("methods", *plain, plainCode, error) &&
+						cache.pipelineShaders("methods", *alternative, alternativeCode, error),
+					"no pipeline for a value of a selection that is read indirectly"))
+			return false;
+		constexpr auto ps = uint32_t(Stage::Pixel);
+		if (!expect(!plainCode[ps].empty() && !alternativeCode[ps].empty() && plainCode[ps] != alternativeCode[ps],
+					"a selection that is read indirectly must vary the pixel bytecode"))
+			return false;
+	}
+	EffectDesc refused;
+	if (!expect(!cache.loadEffect("operator", refused, error) &&
+					error.find("operator.hlsl:8: error: the selection Alternate") != eastl::string::npos,
+				"a selection that an operator reads must be refused"))
 		return false;
-	constexpr auto ps = uint32_t(Stage::Pixel);
-	if (!expect(!plainCode[ps].empty() && !alternativeCode[ps].empty() && plainCode[ps] != alternativeCode[ps],
-				"a selection that a method reads must vary the pixel bytecode"))
+
+	const PipelineDesc *const opaque = find("Blended", alternate, 0);
+	const PipelineDesc *const blended = find("Blended", alternate, 1);
+	if (!expect(opaque && blended && opaque != blended && opaque->state.blendEnable == "0" &&
+					blended->state.blendEnable == "1",
+				"values with different states for the caller must not share a pipeline"))
+		return false;
+	SelectionValues wrong;
+	effect.defaults(wrong);
+	wrong[side] = 7;
+	const PipelineDesc *none = nullptr;
+	if (!expect(!ShaderCache::findPipeline(effect, pipelines, "Display", "Draw", Path::Vertices, wrong, none, error) &&
+					error.find("Side = 7") != eastl::string::npos,
+				"a value that no selection declares must be named, also for a pass that does not read it"))
 		return false;
 
 	const PipelineDesc *const nearer = find("Culled", side, 0);
 	const PipelineDesc *const farther = find("Culled", side, 1);
 	const PipelineDesc *const either = find("Culled", side, 2);
-	return expect(nearer && farther && nearer != farther && either == farther && pipelines.size() == 4,
+	return expect(nearer && farther && nearer != farther && either == farther && pipelines.size() == 10,
 				  "values with the same states must share one pipeline");
 }
 } // namespace
@@ -311,6 +388,6 @@ int main(int argc, char **argv)
 	const bool ok = exercise(tree.path);
 	std::printf("shader permutations, cache invalidation and reload recovery: %s\n", ok ? "PASS" : "FAIL");
 	const bool areFound = exerciseSelections(tree.path / "selections");
-	std::printf("selections in methods, values with the same pipeline: %s\n", areFound ? "PASS" : "FAIL");
+	std::printf("selections read indirectly, values with the same pipeline: %s\n", areFound ? "PASS" : "FAIL");
 	return ok && areFound ? 0 : 1;
 }

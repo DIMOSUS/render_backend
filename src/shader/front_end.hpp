@@ -46,7 +46,9 @@ struct Function
 	eastl::string				 attributes;		 // [numthreads(...)] ... as written before it
 	eastl::vector<eastl::string> idents;			 // the identifiers of its body (what it reads, what it calls)
 	uint32_t					 file = 0, line = 0; // where it is declared (messages)
-	bool method = false; // a struct's member function: its body counts for what it reads, never an entry
+	// Never an entry, but it counts for what it reads: a struct's member function; a global with an initializer, whose
+	// identifiers stand for the body; or, without a name, an operator or a block at file scope that is not taken apart.
+	bool method = false;
 };
 
 // one compiled shader: the entry point's name, the variant's file id (<entry>[.<values>]), and the generated text
