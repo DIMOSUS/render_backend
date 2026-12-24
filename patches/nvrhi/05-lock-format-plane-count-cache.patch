@@ -1,0 +1,22 @@
+--- a/src/d3d12/d3d12-backend.h
++++ b/src/d3d12/d3d12-backend.h
+@@ -242,6 +242,8 @@
+ 
+     private:
+         const Context& m_Context;
++        // Textures may be created on several threads at once
++        std::mutex m_DxgiFormatPlaneCountsMutex;
+         std::unordered_map<DXGI_FORMAT, uint8_t> m_DxgiFormatPlaneCounts;
+     };
+ 
+--- a/src/d3d12/d3d12-texture.cpp
++++ b/src/d3d12/d3d12-texture.cpp
+@@ -603,6 +603,8 @@
+ 
+     uint8_t DeviceResources::getFormatPlaneCount(DXGI_FORMAT format)
+     {
++        std::lock_guard lockGuard(m_DxgiFormatPlaneCountsMutex);
++
+         uint8_t& planeCount = m_DxgiFormatPlaneCounts[format];
+         if (planeCount == 0)
+         {

@@ -57,6 +57,7 @@ Build systems that link the static libraries directly must use the same CRT, `_I
 | `02-read-only-root-signature-cache-lookup` | Look up an existing root signature without inserting into the cache. |
 | `03-allow-bindless-acceleration-structure-srv` | Accept acceleration structure SRVs in mutable bindless descriptor tables in the validation layer. |
 | `04-check-framebuffer-mip-extents` | Validate framebuffer attachment sizes at the selected mip level. |
+| `05-lock-format-plane-count-cache` | Lock the cache of format plane counts, which every texture creation reads and fills, so that several threads can create textures. |
 
 CMake copies the pinned NVRHI sources into a build-tree directory whose name depends on the pin and the patch
 contents, and applies the patches there. The fetched checkout is never modified. A patch passes if it applies

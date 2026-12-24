@@ -5,13 +5,14 @@
 #include <directx/d3d12sdklayers.h> // ID3D12InfoQueue1
 #include <EASTL/sort.h>
 #include <EASTL/string.h>
+#include <atomic>
 #include <stdio.h>
 #include <string.h>
 
 namespace
 {
 const char *g_marker = "";
-uint32_t	g_errors = 0;
+std::atomic<uint32_t> g_errors = 0; // Reports can come from several threads.
 bool		g_inFrames = false;
 bool		g_reloading = false; // Shader hot reload in progress; creations are expected.
 uint32_t	g_pipelines = 0, g_shaders = 0;
